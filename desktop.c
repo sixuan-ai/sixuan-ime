@@ -381,6 +381,26 @@ static gboolean key_ready(GIOChannel *channel, GIOCondition condition,
 }
 static gboolean scan_keys(gpointer unused) {
   glob_t matches;
+  /* 周期校准：按设备真实按键位重建按下态。键盘在按住键时被拔插、挂起/恢复
+   * 或 SYN_DROPPED 丢事件，都会让 Go 侧残留“按下未抬起”，此后 alone 判断
+   * 永不成立，语音快捷键彻底失效且无法自行恢复。 */
+  if (keyboards && g_hash_table_size(keyboards)) {
+    GHashTableIter iter;
+    gpointer value;
+    g_hash_table_iter_init(&iter, keyboards);
+    while (g_hash_table_iter_next(&iter, NULL, &value)) {
+      Keyboard *k = value;
+      unsigned long bits[(KEY_MAX + 8 * sizeof(long)) / (8 * sizeof(long))];
+      memset(bits, 0, sizeof(bits));
+      /* 读不到按键位就跳过本轮；设备真正消失由 key_ready 的 HUP 通路回收。 */
+      if (ioctl(k->fd, EVIOCGKEY(sizeof(bits)), bits) < 0)
+        continue;
+      goKey(k->path, -2, 0); /* 只清该设备的残留按下态，保留候选 */
+      for (int code = 0; code <= KEY_MAX; code++)
+        if (BITSET(bits, code))
+          goKey(k->path, code, 3);
+    }
+  }
   if (glob("/dev/input/event*", 0, NULL, &matches))
     return G_SOURCE_CONTINUE;
   for (size_t i = 0; i < matches.gl_pathc; i++) {
@@ -542,7 +562,11 @@ int native_init(int keys) {
     goLocked(locked);
     g_variant_unref(lock);
   }
-  if (keys && !goPublicBuild()) {
+  /* evdev 只读监听（不 grab）让语音快捷键全局可用：IBus 只在思玄引擎持有
+   * 焦点的应用里收得到按键，切到其它输入源/应用就失灵。public 构建同样启用
+   * 这条路（IBus 退化为控制键与吞键，普通键以 evdev 为准）；打不开设备时
+   * 静默失败，Status 里的 keyboard_warning 会提示缺权限。 */
+  if (keys) {
     keyboards = g_hash_table_new(g_str_hash, g_str_equal);
     scan_keys(NULL);
     g_timeout_add_seconds(5, scan_keys, NULL);

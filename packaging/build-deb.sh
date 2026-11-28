@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 stage="$work/package"
 mkdir -p "$root/dist" "$stage/DEBIAN" "$stage/usr/bin" \
   "$stage/usr/lib/systemd/user" "$stage/usr/share/ibus/component" \
-  "$stage/usr/share/doc/sixuan-ime" "$stage/usr/share/gnome-shell/extensions"
+  "$stage/usr/share/doc/sixuan-ime" "$stage/usr/share/gnome-shell/extensions" \
+  "$stage/lib/udev/rules.d"
 go -C "$root" build -buildvcs=false -trimpath -o "$stage/usr/bin/sixuan-ime" .
 cat > "$stage/usr/lib/systemd/user/sixuan-ime.service" <<'UNIT'
 [Unit]
@@ -40,6 +41,7 @@ cat > "$stage/usr/share/ibus/component/sixuan-ime.xml" <<'XML'
 </component>
 XML
 cp -r "$root/desktop/gnome-shell/sixuan-candidates@sixuan.dev" "$stage/usr/share/gnome-shell/extensions/"
+install -m 0644 "$root/packaging/60-sixuan-input.rules" "$stage/lib/udev/rules.d/"
 for name in LICENSE.md NOTICE THIRD_PARTY_NOTICES.md README.md; do
   cp "$root/$name" "$stage/usr/share/doc/sixuan-ime/"
 done
@@ -48,6 +50,12 @@ cat > "$stage/DEBIAN/postinst" <<'POSTINST'
 set -e
 if [ "$1" = configure ] && command -v ibus >/dev/null 2>&1; then
     ibus write-cache --system >/dev/null 2>&1 || true
+fi
+# 语音快捷键需要只读监听 /dev/input/event*：重载并重新触发 input 规则，
+# 让当前会话用户立刻拿到 uaccess ACL（否则要等重新登录或热插拔才生效）。
+if [ "$1" = configure ] && command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules >/dev/null 2>&1 || true
+    udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 || true
 fi
 exit 0
 POSTINST
