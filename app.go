@@ -509,6 +509,14 @@ func goDelivered(gen C.uint64_t, success C.int, reason *C.char) {
 	} else {
 		app.delivery = "saved"
 		app.err = C.GoString(reason)
+		// 投递失败时把本次结果放进剪贴板：用户粘贴得到的是本次内容，
+		// 而不是剪贴板里残留的旧稿。
+		if app.last != "" {
+			p, free := cstr(app.last)
+			C.native_clipboard(p)
+			free()
+			app.err += "（已复制到剪贴板）"
+		}
 		notify("识别结果已保留", app.err)
 	}
 	if app.cancel != nil {
