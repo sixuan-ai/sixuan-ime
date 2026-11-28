@@ -155,7 +155,9 @@ static void restore_bridge(int success, const char *reason) {
   if (!pending || restoring)
     return;
   restoring = 1;
-  if (active && selected)
+  /* 已落字时 try_text 清过 preedit，此处再清等于给应用发第二次 abort 信号，
+   * 部分应用会据此把已提交内容当作被中止的合成回滚掉（只清未提交的情况）。 */
+  if (active && selected && !committed)
     ibus_engine_update_preedit_text_with_mode(IBUS_ENGINE(active),
                                               ibus_text_new_from_string(""), 0,
                                               FALSE, IBUS_ENGINE_PREEDIT_CLEAR);
@@ -196,6 +198,12 @@ static void try_text(void) {
     restore_bridge(0, "受保护输入框");
     return;
   }
+  /* 空串绝不落下：生成号/取消竞争下 desired 可能被清空，此时 commit("")
+   * 会当作一次"提交空串"清掉应用的合成区，是内容消失的确定缺陷之一。 */
+  if (final_text && (!desired || !*desired)) {
+    restore_bridge(0, "没有可提交的文字，结果已保留");
+    return;
+  }
   IBusText *text = ibus_text_new_from_string(desired ? desired : "");
   if (final_text) {
     committed = 1;
@@ -208,7 +216,9 @@ static void try_text(void) {
                                               FALSE, IBUS_ENGINE_PREEDIT_CLEAR);
     uint64_t *gen = g_new(uint64_t, 1);
     *gen = current_generation;
-    g_timeout_add(25, commit_restore, gen);
+    /* 150ms：给应用留出处理 commit + preedit 清理的时间再切回原输入源。
+     * 原 25ms 实测偶发"引擎切换撞上合成收尾"→ 应用回滚到合成前状态。 */
+    g_timeout_add(150, commit_restore, gen);
   } else {
     voice_preedits++;
     guint length = g_utf8_strlen(desired ? desired : "", -1);
