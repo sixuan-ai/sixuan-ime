@@ -216,9 +216,19 @@ func (a *application) status() string {
 	if a.firstPartial > 0 && a.speechAt > 0 {
 		speechLatency = math.Max(0, a.firstPartial-a.speechAt)
 	}
-	b, _ := json.Marshal(map[string]any{"appearance": a.config.Appearance, "appearance_warning": a.config.appearanceWarning, "asr_provider": asrProvider(a.config.ASR), "phase": a.phase, "recording_seconds": elapsed, "last_delivery": a.delivery, "has_last_result": a.last != "", "error": a.err, "recording_indicator": a.indicator, "keyboard_devices": int(C.native_keyboards()), "ctrl_hold_ms": a.config.HoldMS, "implementation": "go", "text_polish": a.config.TextPolish, "text_commit_count": int(C.native_voice_commits()), "preedit_update_count": int(C.native_voice_preedits()), "polish_timeout_ms": a.config.PolishTimeoutMS, "pinyin_enabled": a.config.PinyinEnabled, "local_dictionary": a.config.LocalDictionary, "local_dictionary_schema": a.config.localSchema, "local_dictionary_error": a.config.localDictionaryError, "active_pinyin_schema": activePinyinSchema(), "cloud_candidates": a.config.CloudCandidates, "cloud_error": a.cloudError, "dictionary_error": a.dictionaryError, "first_partial_seconds": a.firstPartial, "stop_to_final_seconds": a.stopElapsed, "microphone_ready_seconds": a.micReady, "speech_detected_seconds": a.speechAt, "speech_to_first_partial_seconds": speechLatency, "stop_to_idle_seconds": a.stopIdle, "protocol_ready_seconds": a.protocolReady, "session_reused": a.sessionWarm, "upload_requests": a.uploadRequests, "tail_silence_ms": a.config.TailMS, "end_upload_seconds": a.endUpload, "end_ack_seconds": a.endAck, "final_poll_count": a.finalPolls})
+	b, _ := json.Marshal(map[string]any{"appearance": a.config.Appearance, "appearance_warning": a.config.appearanceWarning, "asr_provider": asrProvider(a.config.ASR), "phase": a.phase, "recording_seconds": elapsed, "last_delivery": a.delivery, "has_last_result": a.last != "", "error": a.err, "recording_indicator": a.indicator, "keyboard_devices": int(C.native_keyboards()), "keyboard_warning": keyboardWarning(int(C.native_keyboards())), "ctrl_hold_ms": a.config.HoldMS, "implementation": "go", "text_polish": a.config.TextPolish, "text_commit_count": int(C.native_voice_commits()), "preedit_update_count": int(C.native_voice_preedits()), "polish_timeout_ms": a.config.PolishTimeoutMS, "pinyin_enabled": a.config.PinyinEnabled, "local_dictionary": a.config.LocalDictionary, "local_dictionary_schema": a.config.localSchema, "local_dictionary_error": a.config.localDictionaryError, "active_pinyin_schema": activePinyinSchema(), "cloud_candidates": a.config.CloudCandidates, "cloud_error": a.cloudError, "dictionary_error": a.dictionaryError, "first_partial_seconds": a.firstPartial, "stop_to_final_seconds": a.stopElapsed, "microphone_ready_seconds": a.micReady, "speech_detected_seconds": a.speechAt, "speech_to_first_partial_seconds": speechLatency, "stop_to_idle_seconds": a.stopIdle, "protocol_ready_seconds": a.protocolReady, "session_reused": a.sessionWarm, "upload_requests": a.uploadRequests, "tail_silence_ms": a.config.TailMS, "end_upload_seconds": a.endUpload, "end_ack_seconds": a.endAck, "final_poll_count": a.finalPolls})
 	return string(b)
 }
+
+// keyboardWarning 在拿不到 evdev 键盘时给出可执行提示：此时语音快捷键
+// 只能靠 IBus 转发，仅在思玄引擎持有焦点的应用中生效，换窗口/输入源就失灵。
+func keyboardWarning(count int) string {
+	if count > 0 {
+		return ""
+	}
+	return "未读取到键盘设备（需 input 组或 udev uaccess 权限），语音快捷键目前仅在思玄输入法获得焦点的应用中生效"
+}
+
 func (a *application) start() {
 	if a.phase != "idle" || a.locked {
 		return
@@ -431,6 +441,17 @@ func goKey(device *C.char, code C.int, value C.int) {
 }
 func handleKey(device string, code, value int) {
 	if app == nil || app.locked {
+		return
+	}
+	evdev := int(C.native_keyboards()) > 0
+	// 有 evdev 时以真实设备状态为准：普通键只认 evdev，IBus 只补充控制键，
+	// 否则两条通路各记一份按下态，抬起漏一侧就永久卡住。
+	if device == "ibus" && evdev && !controlKeyCode(code) {
+		return
+	}
+	// 录音中 Esc 取消：没有 IBus 焦点时（evdev 通路）由这里兜底。
+	if device != "ibus" && value == 1 && code == keyEscape && app.phase != "idle" {
+		app.action("cancel")
 		return
 	}
 	before := app.gesture.candidate

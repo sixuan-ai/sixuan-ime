@@ -1,0 +1,4 @@
+# 思玄输入法的全局语音快捷键靠只读监听 evdev（不 grab），需要读 /dev/input/event*。
+# 用 uaccess 标签把读权限授予当前登录会话的用户（仅活动坐席、不需加入 input 组、
+# 免重新登录），键盘热插拔时由 udev 自动补上 ACL。
+SUBSYSTEM=="input", KERNEL=="event*", TAG+="uaccess"
